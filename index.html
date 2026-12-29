@@ -1,0 +1,597 @@
+<!DOCTYPE html>
+<html lang="ja"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>VooDoo — ブー・ドゥー (FM-7/77)</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#111;color:#eee;font-family:"Hiragino Kaku Gothic ProN","Noto Sans JP",sans-serif;text-align:center}
+#wrap{max-width:660px;margin:0 auto;padding:8px}
+h1{font-size:20px;margin:4px 0}h1 small{font-size:12px;color:#aaa;font-weight:400}
+canvas{width:100%;height:auto;background:#000;border:2px solid #4a4;display:block;touch-action:manipulation}
+#status{min-height:84px;font-size:15px;line-height:1.5;padding:6px 2px}
+#msg{min-height:48px;color:#ff6;font-size:15px}
+#pad{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin:8px 0}
+button{font-size:15px;padding:14px 4px;border-radius:10px;border:2px solid #888;background:#222;color:#eee;cursor:pointer}
+button:active{background:#444}button:disabled{opacity:.28;cursor:default}
+#special{border-color:#fc3}#rest{border-color:#6cf}
+.row{display:flex;gap:8px;justify-content:center;flex-wrap:wrap;margin:6px 0}
+.row button{font-size:14px;padding:8px 12px}
+#help{font-size:13px;color:#bbb;text-align:left;line-height:1.6;padding:8px}
+.hp{display:inline-block;margin:0 6px;font-weight:700}
+</style></head><body><div id="wrap">
+<h1>Voo Doo <small>ブー・ドゥー / FM-7/77 / マイコンBASICマガジン1990年11月号 / North-Water Field</small></h1>
+<canvas id="cv" width="640" height="400"></canvas>
+<div id="status"></div><div id="msg"></div>
+<div id="pad">
+<button data-k="8">↑<br><small>8 MOVE</small></button>
+<button data-k="4">←<br><small>4 MOVE</small></button>
+<button data-k="6">→<br><small>6 MOVE</small></button>
+<button data-k="2">↓<br><small>2 MOVE</small></button>
+<button data-k="1" id="rest">REST<br><small>1 休む・回復</small></button>
+<button data-k="5" id="special">SPECIAL<br><small>5 特殊能力</small></button>
+<button data-k="." id="cancel">キャンセル<br><small>方向入力中</small></button>
+<button id="startBtn">スタート<br><small>タイトル</small></button>
+</div>
+<div class="row">
+<button id="bgmBtn">BGM: ON</button><button id="seBtn">SE: ON</button>
+<button id="newBtn">最初から</button><button id="contBtn">続きから</button>
+</div>
+<div id="help">
+<b>遊びかた</b>：4人の若者を順番に動かし、40体のゾンビを穴に誘い込んで埋めよう。全滅でクリア、1人でも死んだらゲームオーバー。<br>
+<span style="color:#f66">■RED</span> 穴をほる /
+<span style="color:#f6f">■PURPLE</span> カベをつくる /
+<span style="color:#6f6">■GREEN</span> 穴をうめる・仲間を助ける /
+<span style="color:#6cf">■BLUE</span> カベ・はかをこわす（SPECIAL→方向）<br>
+人間は1ターン8回、ゾンビは3回行動。HPは初期50・上限100。ターン開始時に隣接ゾンビ1体ごとにHP-10（穴の中でも受ける）。ゾンビは直前に動いた人間を追う。RESTでHP1〜4回復。穴に落ちるとその穴は消え、落ちた者は自力で出ることがある（緑が助けると確実）。ゾンビを埋めた墓も青で壊せる。キーボード 8/6/2/4/5/1 も使えます。自動セーブ付き。
+</div></div>
+<script id="logic">// VooDoo (FM-7/77, Micom BASIC Magazine 1990-11) logic reproduction
+// Pure logic, no DOM. Original line numbers in comments.
+'use strict';
+const VD = (() => {
+  const W = 78, H = 19;
+  const NAMES = ['RED', 'PURPLE', 'GREEN', 'BLUE']; // 1390
+  const COLORS = [2, 3, 4, 5]; // C=2..5 (250,330)
+  // DATA 1370-1380: Z%, P%, H% each 4 words -> 8x8 single plane, hi byte first, MSB first
+  const SPRITE_WORDS = {
+    zombie: [24686, -3858, 24664, -30568],
+    human: [6296, 32317, 6180, 17091],
+    grave: [126, -22655, -22617, -22603],
+  };
+  function spriteRows(words) {
+    const rows = [];
+    for (const w of words) {
+      const v = w & 0xffff;
+      rows.push((v >> 8) & 0xff, v & 0xff);
+    }
+    return rows.map(b => Array.from({ length: 8 }, (_, i) => (b >> (7 - i)) & 1));
+  }
+  const SPRITES = {
+    zombie: spriteRows(SPRITE_WORDS.zombie),
+    human: spriteRows(SPRITE_WORDS.human),
+    grave: spriteRows(SPRITE_WORDS.grave),
+  };
+  // MML 1580-1710 (O = octave letter; closing quotes of 1680/1700 supplied)
+  const MUSIC = {
+    1: ['TL2V13O3D+DFD+CD+DCLV11CV9CV7CV5C',
+        'TL2V12O3A+AB+A+GA+AGLV10GV8GV6GV4G',
+        'TL2V11O1R8D+DFD+CD+DCLV9CV7CV5CV3C8'],
+    2: ['OTL16V13D8.V9DV13D8V9DV13D32.R64D+8.V9D+V13F8.V9FV13D+8.V9D+' +
+        'V13C8.V9CV13D4V11DV9DV7DV5D',
+        'TL8V11O3DCDCDCDCDCDCDCD4',
+        'OTL16V12R8D8.V8DV12D8V8DV12D32.R64D+8.V8D+V12F8.V8FV12D+8.V8D+' +
+        'V12C8.V8CV12D4V10DV8DV6DV4D'],
+    3: ['V14OTL16G4V12G8V14GV12GV14GV12GV14GV12G' +
+        ' V14A4V12A8V14AV12AV14AV12AV14AV12A V14LBV13BV12BV11B',
+        'V13OTL16C4V11C8V13CV11CV13CV11CV13CV11C' +
+        ' V13D4V11D8V13DV11DV13DV11DV13DV11D V13LEV12EV11EV10E',
+        'V13TO3L2A.G.G-1'],
+  };
+  // Seeded RNG (mulberry32), state serializable for save
+  function rngNext(st) {
+    st.rng = (st.rng + 0x6D2B79F5) >>> 0;
+    let t = st.rng;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  }
+  const rnd78 = st => Math.floor(rngNext(st) * 78) + 1; // 1330 A
+  const rnd19 = st => Math.floor(rngNext(st) * 19) + 1; // 1330 B
+
+  function newGame(seed) {
+    const st = {
+      version: 1, rng: (seed >>> 0) || 1,
+      grid: Array.from({ length: H }, () => Array(W).fill(0)),
+      ent: [], hp: [50, 50, 50, 50], // 80
+      I: 0, C: 1, PI: -11, U: 0, UU: 0, Wc: 0, RR: 0, R: 0, Aprev: 0, S: 0,
+      phase: 'actorStart', pendingSpecial: false, over: null, // 'clear'|'dead'
+      deadHuman: -1, round: 1, buried: 0, message: '',
+    };
+    // 210-240: 12 graves + 24 walls, both code 3; grave flag kept for drawing only
+    st.graveCells = {};
+    for (let i = 0; i < 12; i++) for (let u = 0; u < 3; u++) {
+      let x, y;
+      do { x = rnd78(st); y = rnd19(st); } while (st.grid[y - 1][x - 1] !== 0);
+      st.grid[y - 1][x - 1] = 3;
+      if (u === 0) st.graveCells[(y - 1) * W + (x - 1)] = 1;
+    }
+    // 250-300: entities
+    let C = 2, U = 11;
+    for (let i = 0; i < 44; i++) {
+      let a, b;
+      do { a = rnd78(st); b = rnd19(st); } while (st.grid[b - 1][a - 1] !== 0);
+      const human = (U === 11);
+      st.ent.push({ x: a, y: b, human, color: human ? C : 7, D: human ? 1 : 0 }); // 90,290
+      st.grid[b - 1][a - 1] = human ? 2 : 1;
+      if (human) { U = 0; C++; }
+      U++;
+    }
+    return st;
+  }
+  const isHumanIdx = i => i % 11 === 0;
+  const humanNo = i => Math.floor(i / 11); // 0..3
+  function cellAt(st, x, y) { // 1-based; original allows AX=79 reading empty (370)
+    if (x < 1 || x > 79 || y < 1 || y > 19) return -1;
+    if (x === 79) return 0;
+    return st.grid[y - 1][x - 1];
+  }
+  function finishActor(st, events) {
+    // 580-600
+    const e = st.ent[st.I]; e.x = st.x; e.y = st.y; // 580
+    let SS = st.UU === -5 ? 2 : 1;
+    if (st.S === 4) SS += 4;
+    st.grid[e.y - 1][e.x - 1] = SS;
+    if (SS === 5 || SS === 6) events.push({ type: 'fell', I: st.I });
+    st.I++;
+    if (st.I > 43) { st.I = 0; st.C = 1; st.PI = -11; st.round++; } // 620
+    st.phase = 'actorStart';
+    st.pendingSpecial = false;
+  }
+  // Advance until human input needed, one zombie action done, or game end.
+  // Returns events array. Human input via humanInput().
+  function step(st) {
+    const events = [];
+    if (st.over) return events;
+    if (st.phase === 'human') return events; // waiting input
+    if (st.phase === 'actorStart') {
+      const i = st.I, e = st.ent[i];
+      st.UU = 0;
+      if (i % 11 === 0) { st.UU = -5; st.C++; st.PI += 11; } // 330
+      if (e.D === 1 && st.UU === 0) { // 340 buried zombie skip
+        st.I++; if (st.I > 43) { st.I = 0; st.C = 1; st.PI = -11; st.round++; }
+        return events.concat(step(st));
+      }
+      st.x = e.x; st.y = e.y;
+      if (st.UU === -5) { // 360-420 adjacent zombie damage
+        for (let a = 1; a <= 4; a++) {
+          const d = dirDelta(a), ax = st.x + d[0], ay = st.y + d[1];
+          if (ax < 1 || ax > 79 || ay < 1 || ay > 19) continue;
+          if (cellAt(st, ax, ay) !== 1) continue;
+          st.hp[st.C - 2] -= 10;
+          events.push({ type: 'damage', human: st.C - 2, hp: st.hp[st.C - 2] });
+          if (st.hp[st.C - 2] <= 0) {
+            st.over = 'dead'; st.deadHuman = st.C - 2; st.phase = 'over';
+            events.push({ type: 'gameover', human: st.deadHuman });
+            return events;
+          }
+        }
+      }
+      // 430 hole escape roll
+      const K = st.grid[st.y - 1][st.x - 1];
+      if (K === 5 || K === 6) {
+        const A = rnd78(st), B = rnd19(st);
+        if (A < 50 || B > 20) {
+          events.push({ type: 'holeStay', I: i });
+          st.I++; if (st.I > 43) { st.I = 0; st.C = 1; st.PI = -11; st.round++; }
+          return events.concat(step(st));
+        }
+        events.push({ type: 'holeEscape', I: i });
+      }
+      st.grid[st.y - 1][st.x - 1] = 0; // 440
+      st.RR = 0; st.Wc = 0; st.U = st.UU;
+      st.phase = st.UU === -5 ? 'human' : 'zombie';
+      if (st.phase === 'human') { st.R = 0; events.push({ type: 'humanTurn', human: st.C - 2 }); return events; }
+    }
+    if (st.phase === 'zombie') {
+      zombieAction(st, events);
+      return events;
+    }
+    return events;
+  }
+  function dirDelta(a) { // 890-900: 1 up,2 right,3 down,4 left
+    return a === 1 ? [0, -1] : a === 2 ? [1, 0] : a === 3 ? [0, 1] : a === 4 ? [-1, 0] : [0, 0];
+  }
+  // One action attempt for current actor with direction A (1..4,5 special done,6 rest,0 invalid)
+  // Returns 'done'|'retry'|'turnEnd' ; mutates U/W/S/pos like 450-570 loop body.
+  function attempt(st, A, events) {
+    // 440 FORU=UU TO2:W=0 -> W resets per action; W=9 consumes one action only (450->570)
+    let XX = 0, YY = 0;
+    if (A === 6) { // 500 REST (human only)
+      const h = st.C - 2;
+      st.hp[h] += 1 + Math.floor(rngNext(st) * 4);
+      if (st.hp[h] > 100) st.hp[h] = 100;
+      events.push({ type: 'rest', human: h, hp: st.hp[h] });
+    } else if (A >= 1 && A <= 4) {
+      [XX, YY] = dirDelta(A);
+    }
+    // 520-560
+    let x = st.x + XX, y = st.y + YY;
+    if (x < 1) { st.x = 1; return 'retryOob'; }
+    if (x > 78) { st.x = 78; return 'retryOob'; }
+    if (y < 1) { st.y = 1; return 'retryOob'; }
+    if (y > 19) { st.y = 19; return 'retryOob'; }
+    st.x = x; st.y = y;
+    const S = st.grid[y - 1][x - 1];
+    st.S = S;
+    if (S !== 0 && S !== 4) {
+      st.Wc++; st.x -= XX; st.y -= YY; st.RR = 1;
+      events.push({ type: 'blocked', I: st.I });
+      if (st.Wc === 9) { // 450 IFW=9 THEN 570 NEXT: consume this one action
+        st.Wc = 0; st.U++;
+        const e2 = st.ent[st.I]; e2.x = st.x; e2.y = st.y;
+        if (st.U > 2) { finishActor(st, events); return 'turnEnd'; }
+        return 'done';
+      }
+      return 'retry';
+    }
+    if (S === 4) { // fell into hole, U=3 ends actor (560)
+      events.push({ type: 'beep' });
+      const e = st.ent[st.I]; e.x = st.x; e.y = st.y;
+      finishActor(st, events);
+      return 'turnEnd';
+    }
+    // action consumed: advance U (570 NEXT), W resets for next action (440)
+    st.Wc = 0; st.U++;
+    const e = st.ent[st.I]; e.x = st.x; e.y = st.y;
+    if (st.U > 2) { finishActor(st, events); return 'turnEnd'; }
+    return 'done';
+  }
+  function zombieDecide(st) { // 730-870
+    if (st.RR === 1) { st.Aprev = Math.floor(rngNext(st) * 4) + 1; return st.Aprev; }
+    const e = st.ent[st.I], t = st.ent[st.PI];
+    const vert = () => { if (st.y < t.y) st.Aprev = 3; else if (st.y > t.y) st.Aprev = 1; };
+    const horiz = () => { if (st.x < t.x) st.Aprev = 2; else if (st.x > t.x) st.Aprev = 4; };
+    if (st.R === 0) { st.R = 1; vert(); horiz(); } else { st.R = 0; horiz(); vert(); }
+    return st.Aprev;
+  }
+  function zombieAction(st, events) {
+    // one U iteration incl. retries (blocked/oob retry within same action, 450 loop)
+    for (;;) {
+      const A = zombieDecide(st);
+      const r = attempt(st, A, events);
+      if (r === 'retry' || r === 'retryOob') continue;
+      events.push({ type: 'zombieMove', I: st.I, x: st.x, y: st.y });
+      return;
+    }
+  }
+  const SPECIAL = [ // 960-990 by C-1
+    { label: 'アナ ヲ ホル', F2: 0, fail: 'ホレマセン!', F6: 4 },
+    { label: 'カベ ヲ ツクル', F2: 0, fail: 'ツクレマセン!', F6: 3 },
+    { label: 'アナ ヲ ウメル・アナ カラ タスケル', F2: 4, fail: 'ウメマセン!', F6: 0 },
+    { label: 'カベ・ハカ ヲ コワス', F2: 3, fail: 'コワセマセン!', F6: 0 },
+  ];
+  // Human input: key char among 8,6,2,4,5,1 (B$="862451", 770) or direction when pendingSpecial (B$="8624")
+  function humanInput(st, key) {
+    const events = [];
+    if (st.over || st.phase !== 'human') return { events, result: 'ignored' };
+    if (st.pendingSpecial) return specialDirection(st, key, events);
+    const B = '862451', A = B.indexOf(key) + 1; // 790 INSTR
+    if (A === 0) { events.push({ type: 'beep' }); return { events, result: 'invalid' }; } // 510
+    st.Aprev = A;
+    if (A === 5) { st.pendingSpecial = true; return { events, result: 'specialPrompt' }; } // 490
+    const r = attempt(st, A, events);
+    if (r === 'retry' || r === 'retryOob') return { events, result: r };
+    return { events, result: r === 'turnEnd' ? 'turnEnd' : 'done' };
+  }
+  function specialDirection(st, key, events) {
+    const B = '8624', A = B.indexOf(key) + 1; // 1010,1270
+    if (A === 0) { // cancel, CA=1 (1030,490)
+      st.pendingSpecial = false;
+      events.push({ type: 'beep' }, { type: 'specialCancel' });
+      return { events, result: 'specialCancel' };
+    }
+    const [XX, YY] = dirDelta(A);
+    const AX = st.x + XX, AY = st.y + YY;
+    if (AX < 1 || AX > 78 || AY < 1 || AY > 19) { // 1040,1310
+      events.push({ type: 'beep' }, { type: 'message', text: 'ハミデテ マス。' });
+      return { events, result: 'specialRetry' };
+    }
+    const sp = SPECIAL[st.C - 2];
+    const XY = st.grid[AY - 1][AX - 1];
+    if (XY !== sp.F2) {
+      // 1050 -> 1080 special sub1 (green bury/rescue)
+      if (st.C - 2 === 2 && XY === 5) {
+        for (let ii = 0; ii < 44; ii++)
+          if (AX === st.ent[ii].x && AY === st.ent[ii].y) { st.ent[ii].D = 1; st.buried++; }
+        events.push({ type: 'beep' }, { type: 'buried', x: AX, y: AY, buried: st.buried });
+        st.grid[AY - 1][AX - 1] = 3; st.graveCells[(AY - 1) * W + (AX - 1)] = 1; // 1240,1060 F6=3
+        st.pendingSpecial = false;
+        if (st.ent.every(e => e.D === 1)) { // 1100-1110 clear
+          st.over = 'clear'; st.phase = 'over';
+          events.push({ type: 'clear' });
+          return { events, result: 'clear' };
+        }
+        const r = attempt(st, 0, events); // stay, consume action (490-560 XX=YY=0)
+        return { events, result: r === 'turnEnd' ? 'turnEnd' : 'done' };
+      }
+      if (st.C - 2 === 2 && XY === 6) { // 1180-1230 rescue
+        st.grid[AY - 1][AX - 1] = 2;
+        events.push({ type: 'rescued', x: AX, y: AY });
+        st.pendingSpecial = false;
+        const r = attempt(st, 0, events);
+        return { events, result: r === 'turnEnd' ? 'turnEnd' : 'done' };
+      }
+      events.push({ type: 'beep' }, { type: 'message', text: sp.fail });
+      return { events, result: 'specialRetry' };
+    }
+    // success 1060/1210
+    st.grid[AY - 1][AX - 1] = sp.F6;
+    if (sp.F6 === 3) delete st.graveCells[(AY - 1) * W + (AX - 1)]; // wall, not grave
+    if (sp.F6 === 0) delete st.graveCells[(AY - 1) * W + (AX - 1)];
+    events.push({ type: 'specialDone', x: AX, y: AY, code: sp.F6, human: st.C - 2 });
+    st.pendingSpecial = false;
+    const r = attempt(st, 0, events);
+    return { events, result: r === 'turnEnd' ? 'turnEnd' : 'done' };
+  }
+  function remainingActions(st) { return 3 - st.U; } // 780
+  function zombiesLeft(st) { return st.ent.filter(e => !e.human && e.D === 0).length; }
+  // MML parser: returns [{t(sec), dur, midi, vol}] per channel; T/L/O/V state, notes A-G +/-, R rest
+  function parseMML(str, state) {
+    const s = Object.assign({ tempo: 120, len: 4, oct: 4, vol: 8 }, state || {});
+    const notes = []; let t = 0, i = 0;
+    const base = { C: 0, D: 2, E: 4, F: 5, G: 7, A: 9, B: 11 };
+    while (i < str.length) {
+      const ch = str[i].toUpperCase();
+      if (ch === ' ' || ch === ',') { i++; continue; }
+      if ('TLOV'.includes(ch)) {
+        i++; let num = '';
+        while (i < str.length && /[0-9]/.test(str[i])) num += str[i++];
+        // Numberless T/L/O reset to defaults (T120/L4/O4): with L4, MU1 and MU3
+        // channels all total exactly 10s / 5s, matching the printed MML design.
+        const n = num ? parseInt(num, 10)
+          : ch === 'T' ? 120 : ch === 'L' ? 4 : ch === 'O' ? 4 : 8;
+        if (ch === 'T') s.tempo = n; else if (ch === 'L') s.len = n;
+        else if (ch === 'O') s.oct = n; else s.vol = n;
+        continue;
+      }
+      if (ch === 'R' || base[ch] !== undefined) {
+        i++;
+        let semi = base[ch] || 0;
+        if (str[i] === '+') { semi++; i++; } else if (str[i] === '-') { semi--; i++; }
+        let num = '';
+        while (i < str.length && /[0-9]/.test(str[i])) num += str[i++];
+        const len = num ? parseInt(num, 10) : s.len;
+        let dur = (60 / s.tempo) * (4 / len);
+        if (str[i] === '.') { dur *= 1.5; i++; }
+        if (ch !== 'R') notes.push({ t, dur, midi: 12 * (s.oct + 1) + semi, vol: s.vol });
+        t += dur;
+        continue;
+      }
+      i++; // unknown char ignored
+    }
+    return { notes, total: t, state: s };
+  }
+  return { W, H, NAMES, COLORS, SPRITES, SPRITE_WORDS, MUSIC, SPECIAL,
+           newGame, step, humanInput, remainingActions, zombiesLeft, parseMML, cellAt };
+})();
+if (typeof module !== 'undefined') module.exports = VD;
+</script>
+<script>
+'use strict';
+const cv=document.getElementById('cv'),ctx=cv.getContext('2d');
+const PAL={0:'#000',1:'#36f',2:'#f33',3:'#f3f',4:'#3d3',5:'#3cf',6:'#ff3',7:'#fff'};
+const CELLW=8,CELLH=16,OX=8,OY=8;
+let st=null,mode='title',busy=false,bgmOn=true,seOn=true,audio=null,blink=0;
+let musicNodes=[],pendingMusic=null,lastMusic=null,advanceGen=0;
+const $=id=>document.getElementById(id);
+function unlockAudio(){try{
+  if(!audio)audio=new (window.AudioContext||window.webkitAudioContext)();
+  if(audio.state!=='running'){const p=audio.resume();
+    if(p&&p.then)p.then(()=>{if(pendingMusic&&bgmOn){const m=pendingMusic;pendingMusic=null;playMusic(m);}});}
+  else if(pendingMusic&&bgmOn){const m=pendingMusic;pendingMusic=null;playMusic(m);}
+}catch(e){}}
+function storageGet(k){try{return localStorage.getItem(k);}catch(e){return null;}}
+function stopMusic(){musicNodes.forEach(o=>{try{o.stop();}catch(e){}try{o.disconnect();}catch(e){}});musicNodes=[];}
+document.addEventListener('pointerdown',unlockAudio);
+document.addEventListener('click',unlockAudio);
+function tone(freq,t0,dur,vol,type){
+  if(!audio||audio.state!=='running')return;
+  const o=audio.createOscillator(),g=audio.createGain();
+  o.type=type||'square';o.frequency.value=freq;
+  g.gain.setValueAtTime(vol,audio.currentTime+t0);
+  g.gain.exponentialRampToValueAtTime(0.001,audio.currentTime+t0+dur);
+  o.connect(g).connect(audio.destination);o.start(audio.currentTime+t0);o.stop(audio.currentTime+t0+dur+0.02);
+  return o;
+}
+function beep(){if(seOn){unlockAudio();tone(880,0,0.09,0.08);}}
+function playMusic(mu){
+  lastMusic=mu;
+  if(!bgmOn)return;unlockAudio();
+  if(!audio||audio.state!=='running'){pendingMusic=mu;return;} // replay on unlock
+  pendingMusic=null;stopMusic();
+  VD.MUSIC[mu].forEach(ch=>{
+    const r=VD.parseMML(ch);
+    r.notes.forEach(n=>{const o=tone(440*Math.pow(2,(n.midi-69)/12),n.t,Math.min(n.dur,1.2),0.02+n.vol*0.006);
+      if(o)musicNodes.push(o);});
+  });
+}
+function drawSprite(rows,x,y,color){
+  ctx.fillStyle=PAL[color];
+  rows.forEach((row,ry)=>row.forEach((b,rx)=>{if(b)ctx.fillRect(OX+x*CELLW+rx,OY+y*CELLH+ry*2,1,2);}));
+}
+function draw(){
+  ctx.fillStyle='#000';ctx.fillRect(0,0,640,400);
+  if(mode==='title'){
+    ctx.strokeStyle='#3d3';ctx.lineWidth=4;ctx.strokeRect(20,20,600,300);
+    ctx.fillStyle='#fff';ctx.font='bold 92px sans-serif';ctx.textAlign='center';
+    ctx.fillText('Voo Doo',320,150);
+    ctx.font='24px sans-serif';ctx.fillText('- ブー・ドゥー -',320,205);
+    ctx.font='20px sans-serif';ctx.fillStyle='#ff3';
+    ctx.fillText('[ HIT ANY KEY! ]',320,265);
+    ctx.fillStyle='#aaa';ctx.font='15px sans-serif';
+    ctx.fillText('4人の力を一つに合わせろ！ゾンビ退治だ',320,300);
+    updateButtons();return;
+  }
+  // border like LINE(0,0)-(79,20) green box (130)
+  ctx.strokeStyle=PAL[4];ctx.lineWidth=2;ctx.strokeRect(2,2,636,OY+19*CELLH+4);
+  for(let y=0;y<19;y++)for(let x=0;x<78;x++){
+    const c=st.grid[y][x],px=OX+x*CELLW,py=OY+y*CELLH;
+    if(c===3){ // wall green block / grave white sprite
+      if(st.graveCells[y*78+x])drawSprite(VD.SPRITES.grave,x,y,7);
+      else{ctx.fillStyle=PAL[4];ctx.fillRect(px,py,8,16);}
+    }else if(c===4){ // hole ◎ yellow
+      ctx.strokeStyle=PAL[6];ctx.lineWidth=2;
+      ctx.beginPath();ctx.arc(px+4,py+8,3.4,0,7);ctx.stroke();
+      ctx.fillStyle=PAL[6];ctx.fillRect(px+3,py+7,2,2);
+    }else if(c===5){ // zombie in hole: hole + zombie
+      ctx.strokeStyle=PAL[6];ctx.lineWidth=2;
+      ctx.beginPath();ctx.arc(px+4,py+8,3.4,0,7);ctx.stroke();
+      drawSprite(VD.SPRITES.zombie,x,y,7);
+    }else if(c===6){ // human in hole drawn by entity below with hole ring
+      ctx.strokeStyle=PAL[6];ctx.lineWidth=2;
+      ctx.beginPath();ctx.arc(px+4,py+8,3.4,0,7);ctx.stroke();
+    }
+  }
+  st.ent.forEach((e,i)=>{
+    if(!e.human&&e.D===1)return; // buried: grave cell shows
+    if(st.phase!=='actorStart'&&i===st.I&&!st.over){
+      // current actor at st.x/st.y (grid cell cleared while acting)
+      if(e.human){if(blink%2===0)drawSprite(VD.SPRITES.human,st.x-1,st.y-1,e.color);}
+      else drawSprite(VD.SPRITES.zombie,st.x-1,st.y-1,7);
+      return;
+    }
+    if(e.human)drawSprite(VD.SPRITES.human,e.x-1,e.y-1,e.color);
+    else drawSprite(VD.SPRITES.zombie,e.x-1,e.y-1,7);
+  });
+  // command line (140-160)
+  ctx.fillStyle='#fff';ctx.font='15px monospace';ctx.textAlign='left';
+  ctx.fillText('-COMMAND-  1:REST 2:MOVE↓ 4:MOVE← 5:SPECIAL 6:MOVE→ 8:MOVE↑',44,352);
+  ctx.strokeStyle=PAL[6];ctx.strokeRect(0,338,639,22);
+  if(st.over==='clear'){
+    ctx.fillStyle='rgba(0,0,0,.75)';ctx.fillRect(60,90,520,170);
+    ctx.fillStyle=PAL[6];ctx.font='bold 34px sans-serif';ctx.textAlign='center';
+    ctx.fillText('--GAME CLEAR--',320,145);
+    ctx.fillStyle='#fff';ctx.font='22px sans-serif';
+    ctx.fillText('オ メ デ ト ウ !!',320,190);
+    ctx.font='17px sans-serif';ctx.fillText('マジュツシ ハ ニゲテ イキマシタ。',320,225);
+    ctx.fillStyle='#ff3';ctx.font='16px sans-serif';ctx.fillText('[ HIT ANY KEY! ]',320,250);
+  }
+  if(st.over==='dead'){
+    ctx.fillStyle='rgba(0,0,0,.75)';ctx.fillRect(60,90,520,150);
+    ctx.fillStyle=PAL[st.deadHuman+2];ctx.font='bold 28px sans-serif';ctx.textAlign='center';
+    ctx.fillText(VD.NAMES[st.deadHuman]+' ガ シンデシマイマシタ。',320,155);
+    ctx.fillStyle='#fff';ctx.font='18px sans-serif';ctx.fillText('[ HIT ANY KEY! ]',320,200);
+  }
+  updateStatus();updateButtons();
+}
+function updateStatus(){
+  if(!st){$('status').textContent='';return;}
+  const hp=st.hp.map((h,i)=>'<span class="hp" style="color:'+PAL[i+2]+'">'+VD.NAMES[i]+' HP'+h+'</span>').join('');
+  let turn='';
+  if(st.over==='clear')turn='クリア！';
+  else if(st.over==='dead')turn='ゲームオーバー';
+  else if(st.phase==='human')turn='<b style="color:'+PAL[st.C]+'">'+VD.NAMES[st.C-2]+'</b> ノ バン（ノコリ'+VD.remainingActions(st)+'カイ）'+(st.pendingSpecial?' — '+VD.SPECIAL[st.C-2].label+' : ホウコウ(2,4,6,8,.)= ?':'');
+  else turn='ゾンビ行動中…';
+  $('status').innerHTML=turn+'<br>'+hp+'<br>ゾンビ残り '+VD.zombiesLeft(st)+' / 40（埋めた '+st.buried+'） ラウンド'+st.round;
+}
+function updateButtons(){
+  const human=mode==='game'&&st&&!st.over&&st.phase==='human'&&!busy;
+  document.querySelectorAll('#pad button[data-k]').forEach(b=>{
+    const k=b.dataset.k;
+    if(!human)b.disabled=true;
+    else if(st.pendingSpecial)b.disabled=!['8','6','2','4','.'].includes(k);
+    else b.disabled=(k==='.');
+  });
+  $('startBtn').disabled=busy||!(mode==='title'||(st&&st.over));
+  $('newBtn').disabled=busy;
+  $('contBtn').disabled=busy||!storageGet('voodoo-save');
+  $('bgmBtn').textContent='BGM: '+(bgmOn?'ON':'OFF');
+  $('seBtn').textContent='SE: '+(seOn?'ON':'OFF');
+}
+function save(){
+  if(st&&!st.over)try{localStorage.setItem('voodoo-save',JSON.stringify(st));}catch(e){}
+  if(st&&st.over)try{localStorage.removeItem('voodoo-save');}catch(e){}
+}
+function handleEvents(ev){
+  ev.forEach(e=>{
+    if(e.type==='beep')beep();
+    if(e.type==='message')$('msg').textContent=e.text;
+    if(e.type==='damage'){$('msg').textContent=VD.NAMES[e.human]+' HP-10 → '+e.hp;beep();}
+    if(e.type==='buried')$('msg').textContent='ゾンビを埋めた！（'+e.buried+'/40）';
+    if(e.type==='rescued')$('msg').textContent='仲間を助け出した！';
+    if(e.type==='fell')$('msg').textContent=(st.ent[e.I].human?VD.NAMES[Math.floor(e.I/11)]:'ゾンビ')+'が穴に落ちた！';
+    if(e.type==='holeStay')$('msg').textContent='穴から出られない…';
+    if(e.type==='holeEscape')$('msg').textContent='穴から這い出た！';
+    if(e.type==='clear')playMusic(3);
+    if(e.type==='gameover')playMusic(2);
+  });
+}
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+async function advance(){
+  if(busy||!st||st.over)return;
+  const gen=advanceGen;
+  busy=true;updateButtons();
+  let guard=0;
+  while(gen===advanceGen&&st&&!st.over&&st.phase!=='human'&&guard++<500){
+    const ev=VD.step(st);handleEvents(ev);draw();
+    if(st.phase==='zombie')await sleep(90);
+  }
+  if(gen!==advanceGen)return; // superseded by start/continue
+  if(guard>=500)$('msg').textContent='進行を止めました。「最初から」で再開できます。';
+  busy=false;save();draw();
+}
+async function input(key){
+  unlockAudio();
+  if(mode==='title'){startGame();return;}
+  if(!st||busy)return;
+  if(st.over){mode='title';draw();return;}
+  if(st.phase!=='human')return;
+  $('msg').textContent='';
+  const r=VD.humanInput(st,key);handleEvents(r.events);
+  if(r.result==='invalid')$('msg').textContent='そのキーは使えません（8/6/2/4移動・5 SPECIAL・1 REST）';
+  if(r.result==='retry')$('msg').textContent='すすめません！';
+  if(r.result==='retryOob')$('msg').textContent='ハミデテ マス。';
+  draw();save();
+  if(st.phase!=='human'&&!st.over)await advance();
+  draw();save();
+}
+function startGame(seed){
+  advanceGen++;busy=false;
+  mode='game';st=VD.newGame(seed||((Date.now()%100000)+1));
+  $('msg').textContent='';playMusic(1);draw();advance();
+}
+document.querySelectorAll('#pad button[data-k]').forEach(b=>b.addEventListener('click',()=>input(b.dataset.k)));
+$('startBtn').addEventListener('click',()=>{unlockAudio();startGame();});
+$('newBtn').addEventListener('click',()=>{unlockAudio();startGame();});
+function validSave(s){
+  if(!s||typeof s!=='object'||s.version!==1)return false;
+  if(!Array.isArray(s.grid)||s.grid.length!==19)return false;
+  if(!s.grid.every(r=>Array.isArray(r)&&r.length===78&&r.every(c=>Number.isInteger(c)&&c>=0&&c<=6)))return false;
+  if(!Array.isArray(s.ent)||s.ent.length!==44)return false;
+  if(!s.ent.every(e=>e&&e.x>=1&&e.x<=78&&e.y>=1&&e.y<=19&&typeof e.human==='boolean'&&(e.D===0||e.D===1)))return false;
+  if(!Array.isArray(s.hp)||s.hp.length!==4||!s.hp.every(h=>typeof h==='number'))return false;
+  if(!s.graveCells||typeof s.graveCells!=='object')return false;
+  if(!(s.I>=0&&s.I<=43)||!(s.C>=1&&s.C<=5))return false;
+  if(!['actorStart','human','zombie','over'].includes(s.phase))return false;
+  if(!(s.over===null||s.over==='clear'||s.over==='dead'))return false;
+  return true;
+}
+$('contBtn').addEventListener('click',()=>{
+  let s=null;try{s=JSON.parse(storageGet('voodoo-save'));}catch(e){}
+  if(!validSave(s)){
+    try{localStorage.removeItem('voodoo-save');}catch(e){}
+    $('msg').textContent='セーブデータが壊れていたので捨てました。スタートから始めてください。';
+    updateButtons();return;
+  }
+  advanceGen++;busy=false;st=s;mode='game';$('msg').textContent='';draw();advance();
+});
+$('bgmBtn').addEventListener('click',()=>{bgmOn=!bgmOn;if(!bgmOn)stopMusic();else if(lastMusic)playMusic(lastMusic);updateButtons();});
+$('seBtn').addEventListener('click',()=>{seOn=!seOn;updateButtons();});
+document.addEventListener('keydown',e=>{
+  const map={ArrowUp:'8',ArrowRight:'6',ArrowDown:'2',ArrowLeft:'4'};
+  const k=map[e.key]||e.key;
+  if(['8','6','2','4','5','1','.'].includes(k)){e.preventDefault();input(k);}
+  else if(mode==='title'||(st&&st.over))input(' ');
+});
+cv.addEventListener('click',()=>{if(mode==='title'||(st&&st.over))input(' ');});
+setInterval(()=>{blink++;if(mode==='game'&&st&&st.phase==='human')draw();},450);
+draw();
+</script></body></html>
